@@ -11,7 +11,7 @@
 
 ## Stack & hosting
 
-Hudson's Fitness is a bilingual (ES/EN) PWA covering body composition, macros, recipes, weekly meal plans, dietary phases, and training (sessions, live runner, exercise catalog, routines, programs). It is a React 18 + Vite + TypeScript single-page app that talks directly to Supabase (PostgREST + Auth + Storage); there is no application server of its own. The schema lives in `data-model.md` and is not restated here.
+HFit is a bilingual (ES/EN) PWA covering body composition, macros, recipes, weekly meal plans, dietary phases, and training (sessions, live runner, exercise catalog, routines, programs). It is a React 18 + Vite + TypeScript single-page app that talks directly to Supabase (PostgREST + Auth + Storage); there is no application server of its own. The schema lives in `data-model.md` and is not restated here.
 
 - **Frontend**: React 18, Vite, TypeScript SPA.
 - **Backend**: Supabase project `upvraruehzurbetzrxov` (EU Frankfurt) — PostgREST data API, Auth, and Storage. Storage's only use is the `recipe-photos` bucket (R-36b): the browser uploads the two renditions and builds public URLs itself, and the bucket's own RLS policies are the security boundary, exactly as for tables. Realtime is available on the project but nothing subscribes to it. Outside the app, the hudsn-ops admin panel reads aggregate usage totals through `ops.usage` — a `SECURITY DEFINER` function in its own `ops` schema (not exposed through the Data API), executable only by the `hudsn_ops` role (migration `20261009074839_ops_usage`; detail in `data-model.md`).

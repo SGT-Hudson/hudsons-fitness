@@ -12,8 +12,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'icon.svg'],
       manifest: {
-        name: "Hudson's Fitness",
-        short_name: 'Hudson',
+        name: 'HFit',
+        short_name: 'HFit',
         description: 'Bilingual fitness tracker — macros, recipes, meal plans, body composition.',
         theme_color: '#13702f',
         background_color: '#0b0e11',

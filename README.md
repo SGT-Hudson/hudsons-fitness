@@ -1,4 +1,4 @@
-# Hudson's Fitness
+# HFit
 
 [![CI](https://github.com/SGT-Hudson/hudsons-fitness/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/SGT-Hudson/hudsons-fitness/actions/workflows/ci.yml)
 
