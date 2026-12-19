@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Hudson's Fitness — bilingual (ES/EN) PWA: body composition, macros, recipes, weekly meal plans, dietary phases, training (sessions, live runner, exercise catalog, routines, programs). React 18 + Vite + TS SPA → Supabase. Solo dev. Repo is public.
+HFit — bilingual (ES/EN) PWA: body composition, macros, recipes, weekly meal plans, dietary phases, training (sessions, live runner, exercise catalog, routines, programs). React 18 + Vite + TS SPA → Supabase. Solo dev. Repo is public.
 
 ## Commands
 

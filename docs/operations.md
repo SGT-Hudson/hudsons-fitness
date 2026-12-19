@@ -1,6 +1,6 @@
 # Operations
 
-Operational reality for building, shipping, and running Hudson's Fitness.
+Operational reality for building, shipping, and running HFit.
 Code rules are in `conventions.md`; schema in `data-model.md`; decisions by
 D-id in `decisions.md`; pending work by R-id in `roadmap.md`.
 
