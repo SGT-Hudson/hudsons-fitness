@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   daysBetweenISO,
   evaluateFreshness,
+  evaluateJobs,
   decideAlert,
+  JOB_MAX_AGE_HOURS,
   STALE_AFTER_DAYS,
   type FreshnessResult,
 } from '@/core/liveness';
@@ -167,5 +169,78 @@ describe('decideAlert — rollup', () => {
     const d = decideAlert([empty, fresh('tdee_estimates')]);
     expect(d.alert).toBe(true);
     expect(d.message).toContain('daily_history=EMPTY');
+  });
+});
+
+describe('evaluateJobs — last success per job', () => {
+  // 2026-07-13 is a Monday. Schedules (UTC): tdee daily 03:00, rollover Monday
+  // 02:00, photo reap Sunday 05:00; the check runs daily at 06:00.
+  const check = (day: string) => new Date(`${day}T06:00:00Z`);
+  const row = (job: string, lastSuccessAt: string | null, watchedSince = '2026-01-01T00:00:00Z') => ({
+    job,
+    lastSuccessAt,
+    watchedSince,
+  });
+  const overdue = (rows: ReturnType<typeof row>[], now: Date) =>
+    evaluateJobs(rows, now)
+      .filter((r) => r.overdue)
+      .map((r) => r.job);
+  const upToDate = [
+    row('recalculate-tdee', '2026-07-19T03:00:05Z'),
+    row('weekly-rollover', '2026-07-13T02:00:05Z'),
+    row('recipe-photo-reap', '2026-07-19T05:00:05Z'),
+  ];
+
+  it('all up to date → none overdue, even the day before the next weekly run', () => {
+    expect(overdue(upToDate, check('2026-07-19'))).toEqual([]);
+  });
+
+  it('daily: one missed run is tolerated, two are not', () => {
+    const rows = [row('recalculate-tdee', '2026-07-17T03:00:05Z'), ...upToDate.slice(1)];
+    expect(overdue(rows, check('2026-07-18'))).toEqual([]);
+    expect(overdue(rows, check('2026-07-19'))).toEqual(['recalculate-tdee']);
+  });
+
+  it('weekly: a missed run is overdue the same morning', () => {
+    const daily = row('recalculate-tdee', '2026-07-20T03:00:05Z');
+    expect(overdue([daily, ...upToDate.slice(1)], check('2026-07-20'))).toEqual([
+      'weekly-rollover',
+    ]);
+    const reapMissed = [daily, row('weekly-rollover', '2026-07-20T02:00:05Z')];
+    expect(
+      overdue([...reapMissed, row('recipe-photo-reap', '2026-07-12T05:00:05Z')], check('2026-07-19')),
+    ).toEqual(['recipe-photo-reap']);
+  });
+
+  it('no success yet: counts from when the job started being watched', () => {
+    const rows = Object.keys(JOB_MAX_AGE_HOURS).map((j) => row(j, null, '2026-07-15T20:00:00Z'));
+    expect(overdue(rows, check('2026-07-16'))).toEqual([]);
+    expect(overdue(rows, check('2026-07-17'))).toEqual([]);
+    expect(overdue(rows, check('2026-07-18'))).toEqual(['recalculate-tdee']);
+    expect(overdue(rows, check('2026-07-23')).sort()).toEqual(Object.keys(JOB_MAX_AGE_HOURS).sort());
+  });
+
+  it('a job with no row, or an unreadable date, is overdue', () => {
+    expect(overdue(upToDate.slice(1), check('2026-07-19'))).toEqual(['recalculate-tdee']);
+    expect(overdue([row('recalculate-tdee', 'nonsense'), ...upToDate.slice(1)], check('2026-07-19'))).toEqual([
+      'recalculate-tdee',
+    ]);
+  });
+
+  it('decideAlert alerts on an overdue job with fresh tables, and names it', () => {
+    const fresh = evaluateFreshness({
+      table: 'daily_history',
+      latestISO: '2026-07-18',
+      todayISO: '2026-07-19',
+    });
+    const ok = decideAlert([fresh], evaluateJobs(upToDate, check('2026-07-19')));
+    expect(ok.alert).toBe(false);
+    expect(ok.message).toContain('cron liveness OK');
+
+    const never = [row('recalculate-tdee', null, '2026-07-01T00:00:00Z'), ...upToDate.slice(1)];
+    const d = decideAlert([fresh], evaluateJobs(never, check('2026-07-19')));
+    expect(d.alert).toBe(true);
+    expect(d.message).toContain('CRON LIVENESS ALERT: recalculate-tdee has never succeeded');
+    expect(d.message).not.toContain('daily_nutrition_history is stale');
   });
 });

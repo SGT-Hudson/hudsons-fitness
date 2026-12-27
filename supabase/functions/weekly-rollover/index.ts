@@ -16,6 +16,7 @@ import { createClient } from '@supabase/supabase-js';
 // Date/TZ helper from the shared pure core, re-exported via _shared (D-F3 / R-17).
 import { mondayOfTodayInTZ } from '../_shared/macros.ts';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
+import { recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
 
 Deno.serve(async (req) => {
   const env = (name: string) => Deno.env.get(name);
@@ -53,18 +54,19 @@ Deno.serve(async (req) => {
 
   for (const profile of profiles ?? []) {
     try {
-      const { data: existing } = await supabase
+      const { data: existing, error: existingError } = await supabase
         .from('meal_plan_weeks')
         .select('id')
         .eq('user_id', profile.id)
         .eq('week_start', weekStart)
         .maybeSingle();
+      if (existingError) throw existingError;
       if (existing) {
         results.push({ user_id: profile.id, status: 'already_exists', week_id: existing.id });
         continue;
       }
 
-      const { data: prev } = await supabase
+      const { data: prev, error: prevError } = await supabase
         .from('meal_plan_weeks')
         .select('source_template_id')
         .eq('user_id', profile.id)
@@ -73,6 +75,7 @@ Deno.serve(async (req) => {
         .order('week_start', { ascending: false })
         .limit(1)
         .maybeSingle();
+      if (prevError) throw prevError;
 
       if (!prev?.source_template_id) {
         results.push({ user_id: profile.id, status: 'no_template' });
@@ -102,6 +105,12 @@ Deno.serve(async (req) => {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  const count = (status: 'rolled_over' | 'error') =>
+    results.filter((r) => r.status === status).length;
+  if (usersRunSucceeded(count('rolled_over'), count('error'))) {
+    await recordSuccess(supabase, 'weekly-rollover');
   }
 
   return new Response(JSON.stringify({ week_start: weekStart, results }), {

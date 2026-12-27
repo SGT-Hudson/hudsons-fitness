@@ -32,6 +32,7 @@ import { createClient } from '@supabase/supabase-js';
 // Date/TZ helper from the shared pure core, re-exported via _shared (D-F3 / R-17).
 import { previousDayInTZ } from '../_shared/macros.ts';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
+import { recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
 // Pure adaptive-filter core (dual-runtime; relative cross-root import — same
 // pattern/limitation as the macro core, tracked under R-17's Wave-3 deploy
 // validation note in docs/operations.md).
@@ -125,10 +126,11 @@ Deno.serve(async (req) => {
   for (const profile of profiles ?? []) {
     try {
       // Only compute for users with at least one phase (actively tracking).
-      const { count: phaseCount } = await supabase
+      const { count: phaseCount, error: phaseError } = await supabase
         .from('phases')
         .select('id', { count: 'exact', head: true })
         .eq('user_id', profile.id);
+      if (phaseError) throw phaseError;
       if (!phaseCount || phaseCount === 0) {
         results.push({ user_id: profile.id, status: 'no_phase' });
         continue;
@@ -182,7 +184,7 @@ Deno.serve(async (req) => {
         // is the production path that makes stepDay's warm-restart branch
         // reachable (steady-state cron only ever passes gapDays=1).
         if (gapSinceState > MAX_GAP_DAYS) {
-          const { data: anchorRow } = await supabase
+          const { data: anchorRow, error: anchorError } = await supabase
             .from('body_measurements')
             .select('measured_on, weight_kg')
             .eq('user_id', profile.id)
@@ -191,6 +193,7 @@ Deno.serve(async (req) => {
             .order('measured_on', { ascending: false })
             .limit(1)
             .maybeSingle();
+          if (anchorError) throw anchorError;
           const restartWeight =
             anchorRow?.weight_kg != null ? Number(anchorRow.weight_kg) : null;
 
@@ -251,7 +254,7 @@ Deno.serve(async (req) => {
       } else {
         // Cold start. Anchor weight to the earliest weigh-in (fallback to
         // profile.initial_weight_kg); seed expenditure with Mifflin×1.4.
-        const { data: firstW } = await supabase
+        const { data: firstW, error: firstWError } = await supabase
           .from('body_measurements')
           .select('measured_on, weight_kg')
           .eq('user_id', profile.id)
@@ -259,6 +262,7 @@ Deno.serve(async (req) => {
           .order('measured_on', { ascending: true })
           .limit(1)
           .maybeSingle();
+        if (firstWError) throw firstWError;
 
         const anchorWeight =
           firstW?.weight_kg != null
@@ -408,6 +412,11 @@ Deno.serve(async (req) => {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  const count = (status: 'ok' | 'error') => results.filter((r) => r.status === status).length;
+  if (usersRunSucceeded(count('ok'), count('error'))) {
+    await recordSuccess(supabase, 'recalculate-tdee');
   }
 
   return new Response(

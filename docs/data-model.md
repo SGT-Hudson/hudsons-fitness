@@ -13,7 +13,7 @@
 
 ## Overview
 
-HFit has 28 base tables in prod, all RLS-enabled — the original 15, the R-07 `tdee_state` adaptive-filter memory table, the 3 Training MVP tables added by R-19 and applied 2026-05-21 (`exercises`, `workout_sessions`, `workout_sets`), the 4 F-2 training tables (`routines`, `routine_exercises`, `programs`, `program_days`, live in prod since v2026-06-03 / #122), the 2 R-01 per-user reference tables (`user_ingredient_refs`, `user_recipe_refs`), the R-26 read-only `muscles` reference dictionary (#155), and the R-36 `recipe_steps` child table — plus a 28th that is not part of the app's model: `_r01_recipes_owner_backup`, the R-01 rollback snapshot deliberately left in place after the backfill (RLS enabled with no policies, so it is deny-all to every app role — see `operations.md`). The `body_measurements_smoothed` view sits on top of `body_measurements` (see Views). Per-user tables follow the standard `auth.uid() = user_id` pattern so a user only ever sees their own rows. The deliberate exceptions are `ingredients` and `recipes` (reclassified by R-01), the intentionally-shared crowdsourced library — every authenticated user reads the whole pool and may contribute rows. The backend is Supabase project `upvraruehzurbetzrxov` (PostgreSQL 15+, EU Frankfurt region for GDPR). Repo is public — RLS is the sole security boundary (see D-F2, `operations.md`).
+HFit has 29 base tables, all RLS-enabled — the original 15, the R-07 `tdee_state` adaptive-filter memory table, the 3 Training MVP tables added by R-19 and applied 2026-05-21 (`exercises`, `workout_sessions`, `workout_sets`), the 4 F-2 training tables (`routines`, `routine_exercises`, `programs`, `program_days`, live in prod since v2026-06-03 / #122), the 2 R-01 per-user reference tables (`user_ingredient_refs`, `user_recipe_refs`), the R-26 read-only `muscles` reference dictionary (#155), and the R-36 `recipe_steps` child table — plus two that are not part of the app's model, both RLS-enabled with no policies, so deny-all to every app role: `_r01_recipes_owner_backup`, the R-01 rollback snapshot deliberately left in place after the backfill (see `operations.md`), and `cron_last_success`, the scheduled jobs' own record (below). The `body_measurements_smoothed` view sits on top of `body_measurements` (see Views). Per-user tables follow the standard `auth.uid() = user_id` pattern so a user only ever sees their own rows. The deliberate exceptions are `ingredients` and `recipes` (reclassified by R-01), the intentionally-shared crowdsourced library — every authenticated user reads the whole pool and may contribute rows. The backend is Supabase project `upvraruehzurbetzrxov` (PostgreSQL 15+, EU Frankfurt region for GDPR). Repo is public — RLS is the sole security boundary (see D-F2, `operations.md`).
 
 ## Tables
 
@@ -364,6 +364,18 @@ Per-user persistent adaptive-filter memory (one row per user; upserted daily by 
 
 Standard per-user RLS (the four `auth.uid() = user_id` policies); the edge function writes via the service role (RLS-bypassing).
 
+### `cron_last_success` (operations, not app data)
+
+Last successful run of each scheduled job, one row per edge function: `recalculate-tdee`, `weekly-rollover`, `recipe-photo-reap`. Each function writes its own row when its work is done; `cron-healthcheck` reads them all and reports any that is late (`operations.md` → Cron). `daily-nutrition-snapshot` has no row because its output is already dated (`daily_nutrition_history.logged_on`).
+
+| Column | Type / constraint |
+|---|---|
+| `job` | `text` primary key — edge function name |
+| `watched_since` | `timestamptz` not null default `now()` — where the count starts while there is no success yet |
+| `last_success_at` | `timestamptz` null — null until the first success |
+
+Service role only: RLS enabled with no policies, and no grant to `anon` or `authenticated`. The client never reads it.
+
 ### `exercises` (shared pool — R-19, applied 2026-05-21)
 
 Shared pool of exercises following the post-R-01 ingredient-pool shape: `created_by_user_id = null` = immutable system seed; a real user id = user-contributed; creator-hide just drops your reference row and keeps ownership (R-25; same pattern as `ingredients`). Bilingual names with trigram indexes for search.
@@ -539,6 +551,8 @@ Reversibility escape-hatch (D-A1): the open-SELECT model can later be tightened 
 **`recipe_steps` (shared-pool child, via join to `recipes`; R-36).** Same shape as `recipe_ingredients`: SELECT opens to all authenticated (`using (true)`, policy `"Recipe steps pool readable"`); INSERT / DELETE are owner-gated via an `exists` subquery on the parent recipe's real-owner predicate (same anon-sentinel + null-seed exclusions). The UPDATE policy carries both `using` and `with check`, written with identical expressions — see the WITH CHECK note under Row-Level Security above.
 
 **`muscles` (read-only reference table).** A single SELECT policy `muscles_select_all` (`using (true)`) — any authenticated user reads the whole dictionary. No INSERT / UPDATE / DELETE policy: the seed data is effectively immutable to all app roles (R-26 / D-F11).
+
+**`cron_last_success` (service role only).** RLS enabled with no policies, and the default `anon` / `authenticated` grants revoked: only the cron edge functions read or write it.
 
 The repo is public, so RLS is the sole security boundary — there is no server-side application tier in front of the database.
 

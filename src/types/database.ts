@@ -71,6 +71,24 @@ export type Database = {
           },
         ]
       }
+      cron_last_success: {
+        Row: {
+          job: string
+          last_success_at: string | null
+          watched_since: string
+        }
+        Insert: {
+          job: string
+          last_success_at?: string | null
+          watched_since?: string
+        }
+        Update: {
+          job?: string
+          last_success_at?: string | null
+          watched_since?: string
+        }
+        Relationships: []
+      }
       daily_nutrition_history: {
         Row: {
           computed_at: string
