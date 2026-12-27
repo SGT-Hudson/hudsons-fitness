@@ -74,16 +74,19 @@ export type Database = {
       cron_last_success: {
         Row: {
           job: string
+          last_clean_at: string | null
           last_success_at: string | null
           watched_since: string
         }
         Insert: {
           job: string
+          last_clean_at?: string | null
           last_success_at?: string | null
           watched_since?: string
         }
         Update: {
           job?: string
+          last_clean_at?: string | null
           last_success_at?: string | null
           watched_since?: string
         }

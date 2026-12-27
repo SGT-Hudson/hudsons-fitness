@@ -7,6 +7,9 @@
 -- (supabase/functions/_shared/cron-success.ts). `daily-nutrition-snapshot` is
 -- not here: its rows are dated, and the healthcheck already reads them.
 --
+-- `last_clean_at` is the last success in which no user failed: a job can run
+-- every night and still fail for the same person every time.
+--
 -- `watched_since` is where the count starts for a job with no success yet, so
 -- it gets a scheduled run before it can be reported as late.
 --
@@ -17,7 +20,8 @@
 create table public.cron_last_success (
   job text primary key,
   watched_since timestamptz not null default now(),
-  last_success_at timestamptz
+  last_success_at timestamptz,
+  last_clean_at timestamptz
 );
 
 alter table public.cron_last_success enable row level security;

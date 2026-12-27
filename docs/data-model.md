@@ -373,6 +373,7 @@ Last successful run of each scheduled job, one row per edge function: `recalcula
 | `job` | `text` primary key — edge function name |
 | `watched_since` | `timestamptz` not null default `now()` — where the count starts while there is no success yet |
 | `last_success_at` | `timestamptz` null — null until the first success |
+| `last_clean_at` | `timestamptz` null — last success in which no user failed; null until the first |
 
 Service role only: RLS enabled with no policies, and no grant to `anon` or `authenticated`. The client never reads it.
 

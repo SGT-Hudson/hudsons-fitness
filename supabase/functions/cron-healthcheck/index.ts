@@ -17,8 +17,8 @@
 //
 // The other jobs can also stop one by one while the snapshot goes on. Each of
 // them records its last success in `cron_last_success`; if one goes longer
-// without a success than its schedule allows (`JOB_MAX_AGE_HOURS`), the alert
-// names it.
+// without a success than its schedule allows (`JOB_MAX_AGE_HOURS`), or without a
+// run in which no user failed, the alert names it.
 //
 // Alert channel (dependency-light, no new webhook — per D-F5 / R-18; the only
 // secret is the optional HC_PING_URL below):
@@ -91,11 +91,12 @@ Deno.serve(async (req) => {
   async function jobRecords(): Promise<JobRecord[]> {
     const { data, error } = await supabase
       .from('cron_last_success')
-      .select('job, last_success_at, watched_since');
+      .select('job, last_success_at, last_clean_at, watched_since');
     if (error) throw new Error(`cron_last_success: ${error.message}`);
     return (data ?? []).map((row) => ({
       job: row.job,
       lastSuccessAt: row.last_success_at,
+      lastCleanAt: row.last_clean_at,
       watchedSince: row.watched_since,
     }));
   }

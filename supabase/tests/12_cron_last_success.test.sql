@@ -27,7 +27,7 @@ select set_eq(
   'every scheduled job that needs one has its row'
 );
 select is_empty(
-  $$ select job from public.cron_last_success where last_success_at is not null or watched_since is null $$,
+  $$ select job from public.cron_last_success where last_success_at is not null or last_clean_at is not null or watched_since is null $$,
   'the migration starts the count and claims no success'
 );
 
@@ -43,6 +43,19 @@ select is(
   (select last_success_at from public.cron_last_success where job = 'recalculate-tdee'),
   '2026-01-02 03:00:00+00'::timestamptz,
   'and reads it back'
+);
+-- A run in which some users fail does not send `last_clean_at`: it must stay.
+select lives_ok(
+  $$ update public.cron_last_success set last_clean_at = '2026-01-01 03:00:00+00' where job = 'recalculate-tdee';
+     insert into public.cron_last_success (job, last_success_at)
+       values ('recalculate-tdee', '2026-01-03 03:00:00+00')
+       on conflict (job) do update set last_success_at = excluded.last_success_at $$,
+  'the service role records a run in which some users failed'
+);
+select is(
+  (select last_clean_at from public.cron_last_success where job = 'recalculate-tdee'),
+  '2026-01-01 03:00:00+00'::timestamptz,
+  'and the last clean run stays'
 );
 reset role;
 

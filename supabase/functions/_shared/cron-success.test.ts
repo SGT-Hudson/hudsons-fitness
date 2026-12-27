@@ -92,6 +92,13 @@ const healthcheck = () => import('../cron-healthcheck/index.ts');
 const recorded = () =>
   queries.filter((q) => q.table === 'cron_last_success' && q.op === 'upsert').map((q) => q.row);
 
+/** What a run in which nobody failed writes. */
+const clean = (job: WatchedJob) => ({
+  job,
+  last_success_at: NOW.toISOString(),
+  last_clean_at: NOW.toISOString(),
+});
+
 let ping: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
@@ -130,15 +137,18 @@ describe('recalculate-tdee records a success only when it did its work', () => {
   it('records it', async () => {
     respond = db(() => false);
     await invoke(jobs['recalculate-tdee']);
+    expect(recorded()).toEqual([clean('recalculate-tdee')]);
+  });
+
+  it('records it, but not as a clean run, when one of two users fails, and logs that user', async () => {
+    respond = db((q) => q.table === 'tdee_state' && q.eq.user_id === 'a');
+    await invoke(jobs['recalculate-tdee']);
     expect(recorded()).toEqual([
       { job: 'recalculate-tdee', last_success_at: NOW.toISOString() },
     ]);
-  });
-
-  it('records it when one of two users fails', async () => {
-    respond = db((q) => q.table === 'tdee_state' && q.eq.user_id === 'a');
-    await invoke(jobs['recalculate-tdee']);
-    expect(recorded()).toHaveLength(1);
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      ['recalculate-tdee failed for user a: boom'],
+    ]);
   });
 
   it.each([
@@ -178,7 +188,16 @@ describe('weekly-rollover records a success only when it did its work', () => {
   it('records it', async () => {
     respond = db(() => false);
     await invoke(jobs['weekly-rollover']);
+    expect(recorded()).toEqual([clean('weekly-rollover')]);
+  });
+
+  it('records it, but not as a clean run, when one of two users fails, and logs that user', async () => {
+    respond = db((q) => q.op === 'rpc' && q.eq.p_user_id === 'a');
+    await invoke(jobs['weekly-rollover']);
     expect(recorded()).toEqual([{ job: 'weekly-rollover', last_success_at: NOW.toISOString() }]);
+    expect(vi.mocked(console.error).mock.calls).toEqual([
+      ['weekly-rollover failed for user a: boom'],
+    ]);
   });
 
   it.each([
@@ -206,7 +225,7 @@ describe('recipe-photo-reap records a success only when it did its work', () => 
   it('records it', async () => {
     respond = db(null);
     await invoke(jobs['recipe-photo-reap']);
-    expect(recorded()).toEqual([{ job: 'recipe-photo-reap', last_success_at: NOW.toISOString() }]);
+    expect(recorded()).toEqual([clean('recipe-photo-reap')]);
   });
 
   it.each(['list', 'select', 'remove'] as const)('does not record it when %s fails', async (op) => {
@@ -217,7 +236,12 @@ describe('recipe-photo-reap records a success only when it did its work', () => 
 });
 
 describe('cron-healthcheck watches each job', () => {
-  type Row = { job: string; last_success_at: string | null; watched_since: string };
+  type Row = {
+    job: string;
+    last_success_at: string | null;
+    last_clean_at: string | null;
+    watched_since: string;
+  };
   const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOString();
   /** Normal ages on a Wednesday at 06:00 UTC. */
   const healthy: Record<WatchedJob, number> = {
@@ -229,6 +253,7 @@ describe('cron-healthcheck watches each job', () => {
     Object.entries(ages).map(([job, h]) => ({
       job,
       last_success_at: hoursAgo(h),
+      last_clean_at: hoursAgo(h),
       watched_since: hoursAgo(5000),
     }));
   const db = (jobRows: Row[] | null) => (q: Query): Reply => {
@@ -261,11 +286,23 @@ describe('cron-healthcheck watches each job', () => {
     },
   );
 
+  it('fails and says so when a job runs but keeps failing for some users', async () => {
+    respond = db(
+      rows(healthy).map((r) =>
+        r.job === 'recalculate-tdee' ? { ...r, last_clean_at: hoursAgo(51) } : r,
+      ),
+    );
+    expect((await invoke(healthcheck)).status).toBe(503);
+    const { message } = JSON.parse(pinged()[0].body);
+    expect(message.split('[')[0]).toContain('recalculate-tdee keeps failing for some users');
+  });
+
   it('is healthy right after the deploy, with no success recorded yet', async () => {
     respond = db(
       Object.keys(healthy).map((job) => ({
         job,
         last_success_at: null,
+        last_clean_at: null,
         watched_since: hoursAgo(10),
       })),
     );

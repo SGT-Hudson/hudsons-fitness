@@ -32,7 +32,7 @@ import { createClient } from '@supabase/supabase-js';
 // Date/TZ helper from the shared pure core, re-exported via _shared (D-F3 / R-17).
 import { previousDayInTZ } from '../_shared/macros.ts';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
-import { recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
+import { errorMessage, recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
 // Pure adaptive-filter core (dual-runtime; relative cross-root import — same
 // pattern/limitation as the macro core, tracked under R-17's Wave-3 deploy
 // validation note in docs/operations.md).
@@ -406,17 +406,15 @@ Deno.serve(async (req) => {
         days_advanced: daysAdvanced,
       });
     } catch (err) {
-      results.push({
-        user_id: profile.id,
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const message = errorMessage(err);
+      console.error(`recalculate-tdee failed for user ${profile.id}: ${message}`);
+      results.push({ user_id: profile.id, status: 'error', error: message });
     }
   }
 
   const count = (status: 'ok' | 'error') => results.filter((r) => r.status === status).length;
   if (usersRunSucceeded(count('ok'), count('error'))) {
-    await recordSuccess(supabase, 'recalculate-tdee');
+    await recordSuccess(supabase, 'recalculate-tdee', count('error'));
   }
 
   return new Response(

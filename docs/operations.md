@@ -509,8 +509,12 @@ snapshot is also the free-tier keep-alive, so a silent death is double-impact.
   - *Success* means the work was done, not that the function started. The two
     per-user jobs do not count a run in which every user that had work failed;
     users with nothing to do (no phase, no template, week already planned) do
-    not make up for it. A run where only some users fail does count: those
-    errors are only in the function's response.
+    not make up for it.
+  - *A clean run* is a success in which no user failed (`last_clean_at`). The
+    same limits apply to it, so a job that works but keeps failing for someone
+    is reported too: after two nights for `recalculate-tdee`, the same morning
+    for `weekly-rollover`. The alert says "keeps failing for some users"; who
+    and why is in the function's logs (`… failed for user <id>: …`).
   - A job with no success yet is counted from its row's `watched_since` (when
     the migration was applied). No limit is shorter than the job's period, so a
     job always gets a scheduled run before it can be reported.
@@ -523,7 +527,7 @@ snapshot is also the free-tier keep-alive, so a silent death is double-impact.
     fail without the first or the last.
 
   ```sql
-  select job, last_success_at, watched_since from public.cron_last_success;
+  select job, last_success_at, last_clean_at, watched_since from public.cron_last_success;
   ```
 - **How it alerts (dependency-light, no new secret).** On alert the function
   (1) `console.error`s a single structured `CRON_LIVENESS_ALERT {…}` line (the

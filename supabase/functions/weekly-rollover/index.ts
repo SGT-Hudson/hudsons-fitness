@@ -16,7 +16,7 @@ import { createClient } from '@supabase/supabase-js';
 // Date/TZ helper from the shared pure core, re-exported via _shared (D-F3 / R-17).
 import { mondayOfTodayInTZ } from '../_shared/macros.ts';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
-import { recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
+import { errorMessage, recordSuccess, usersRunSucceeded } from '../_shared/cron-success.ts';
 
 Deno.serve(async (req) => {
   const env = (name: string) => Deno.env.get(name);
@@ -99,18 +99,16 @@ Deno.serve(async (req) => {
         template_id: prev.source_template_id,
       });
     } catch (err) {
-      results.push({
-        user_id: profile.id,
-        status: 'error',
-        error: err instanceof Error ? err.message : String(err),
-      });
+      const message = errorMessage(err);
+      console.error(`weekly-rollover failed for user ${profile.id}: ${message}`);
+      results.push({ user_id: profile.id, status: 'error', error: message });
     }
   }
 
   const count = (status: 'rolled_over' | 'error') =>
     results.filter((r) => r.status === status).length;
   if (usersRunSucceeded(count('rolled_over'), count('error'))) {
-    await recordSuccess(supabase, 'weekly-rollover');
+    await recordSuccess(supabase, 'weekly-rollover', count('error'));
   }
 
   return new Response(JSON.stringify({ week_start: weekStart, results }), {

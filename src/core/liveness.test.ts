@@ -176,11 +176,12 @@ describe('evaluateJobs — last success per job', () => {
   // 2026-07-13 is a Monday. Schedules (UTC): tdee daily 03:00, rollover Monday
   // 02:00, photo reap Sunday 05:00; the check runs daily at 06:00.
   const check = (day: string) => new Date(`${day}T06:00:00Z`);
-  const row = (job: string, lastSuccessAt: string | null, watchedSince = '2026-01-01T00:00:00Z') => ({
-    job,
-    lastSuccessAt,
-    watchedSince,
-  });
+  const row = (
+    job: string,
+    lastSuccessAt: string | null,
+    watchedSince = '2026-01-01T00:00:00Z',
+    lastCleanAt: string | null = lastSuccessAt,
+  ) => ({ job, lastSuccessAt, lastCleanAt, watchedSince });
   const overdue = (rows: ReturnType<typeof row>[], now: Date) =>
     evaluateJobs(rows, now)
       .filter((r) => r.overdue)
@@ -225,6 +226,72 @@ describe('evaluateJobs — last success per job', () => {
     expect(overdue([row('recalculate-tdee', 'nonsense'), ...upToDate.slice(1)], check('2026-07-19'))).toEqual([
       'recalculate-tdee',
     ]);
+  });
+
+  const partial = (rows: ReturnType<typeof row>[], now: Date) =>
+    evaluateJobs(rows, now)
+      .filter((r) => r.partial)
+      .map((r) => r.job);
+
+  it('daily: failing for some users is tolerated one night, not two', () => {
+    const tdee = (lastRun: string) => [
+      row('recalculate-tdee', lastRun, undefined, '2026-07-17T03:00:05Z'),
+      ...upToDate.slice(1),
+    ];
+    expect(partial(tdee('2026-07-18T03:00:05Z'), check('2026-07-18'))).toEqual([]);
+    const second = tdee('2026-07-19T03:00:05Z');
+    expect(partial(second, check('2026-07-19'))).toEqual(['recalculate-tdee']);
+    expect(overdue(second, check('2026-07-19'))).toEqual([]);
+  });
+
+  it('weekly: failing for some users is reported the same morning', () => {
+    const rows = [
+      row('recalculate-tdee', '2026-07-20T03:00:05Z'),
+      row('weekly-rollover', '2026-07-20T02:00:05Z', undefined, '2026-07-13T02:00:05Z'),
+      upToDate[2],
+    ];
+    expect(partial(rows, check('2026-07-20'))).toEqual(['weekly-rollover']);
+  });
+
+  it('a job that stopped is reported once, as stopped', () => {
+    const rows = [row('recalculate-tdee', '2026-07-10T03:00:05Z'), ...upToDate.slice(1)];
+    expect(overdue(rows, check('2026-07-19'))).toEqual(['recalculate-tdee']);
+    expect(partial(rows, check('2026-07-19'))).toEqual([]);
+  });
+
+  it('no clean run yet: counts from when the job started being watched', () => {
+    const rows = [
+      row('recalculate-tdee', '2026-07-18T03:00:05Z', '2026-07-15T20:00:00Z', null),
+      ...upToDate.slice(1),
+    ];
+    expect(partial(rows, check('2026-07-16'))).toEqual([]);
+    expect(partial(rows, check('2026-07-18'))).toEqual(['recalculate-tdee']);
+  });
+
+  it('decideAlert alerts on a job that keeps failing for some users', () => {
+    const fresh = evaluateFreshness({
+      table: 'daily_history',
+      latestISO: '2026-07-18',
+      todayISO: '2026-07-19',
+    });
+    const since = (lastCleanAt: string | null) =>
+      decideAlert(
+        [fresh],
+        evaluateJobs(
+          [
+            row('recalculate-tdee', '2026-07-19T03:00:05Z', '2026-07-01T00:00:00Z', lastCleanAt),
+            ...upToDate.slice(1),
+          ],
+          check('2026-07-19'),
+        ),
+      );
+    expect(since('2026-07-17T03:00:05Z').alert).toBe(true);
+    expect(since('2026-07-17T03:00:05Z').message).toContain(
+      'CRON LIVENESS ALERT: recalculate-tdee keeps failing for some users since 2026-07-17T03:00:05Z',
+    );
+    expect(since(null).message).toContain(
+      'recalculate-tdee keeps failing for some users since it is watched',
+    );
   });
 
   it('decideAlert alerts on an overdue job with fresh tables, and names it', () => {

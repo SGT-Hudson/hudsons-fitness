@@ -130,6 +130,8 @@ export interface JobRecord {
   job: string;
   /** Timestamp of the last recorded success, or null if there is none yet. */
   lastSuccessAt: string | null;
+  /** Timestamp of the last success in which no user failed, or null if none yet. */
+  lastCleanAt: string | null;
   /** Timestamp the job has been watched since. */
   watchedSince: string;
 }
@@ -137,26 +139,48 @@ export interface JobRecord {
 export interface JobResult {
   job: WatchedJob;
   lastSuccessAt: string | null;
+  lastCleanAt: string | null;
   /** Hours since the last success (or since `watchedSince`); null with no record. */
   ageHours: number | null;
   maxAgeHours: number;
   overdue: boolean;
+  /** It runs, but no run without a failing user in `maxAgeHours`. */
+  partial: boolean;
 }
 
-/** One result per watched job; a job with no record is overdue. */
+/**
+ * One result per watched job; a job with no record is overdue. The same limit
+ * applies to the last clean run: one bad night is tolerated for the daily job
+ * and none for the weekly ones. An overdue job is never `partial` as well.
+ */
 export function evaluateJobs(records: JobRecord[], now: Date): JobResult[] {
   return (Object.keys(JOB_MAX_AGE_HOURS) as WatchedJob[]).map((job) => {
     const maxAgeHours = JOB_MAX_AGE_HOURS[job];
     const record = records.find((r) => r.job === job);
-    if (!record) return { job, lastSuccessAt: null, ageHours: null, maxAgeHours, overdue: true };
-    const since = Date.parse(record.lastSuccessAt ?? record.watchedSince);
-    const age = (now.getTime() - since) / 3_600_000;
+    if (!record) {
+      return {
+        job,
+        lastSuccessAt: null,
+        lastCleanAt: null,
+        ageHours: null,
+        maxAgeHours,
+        overdue: true,
+        partial: false,
+      };
+    }
+    const hoursSince = (at: string | null) =>
+      (now.getTime() - Date.parse(at ?? record.watchedSince)) / 3_600_000;
+    const tooOld = (hours: number) => !(hours <= maxAgeHours); // also for an unreadable date (NaN)
+    const age = hoursSince(record.lastSuccessAt);
+    const overdue = tooOld(age);
     return {
       job,
       lastSuccessAt: record.lastSuccessAt,
+      lastCleanAt: record.lastCleanAt,
       ageHours: Math.round(age),
       maxAgeHours,
-      overdue: !(age <= maxAgeHours), // also true for an unreadable date (NaN)
+      overdue,
+      partial: !overdue && tooOld(hoursSince(record.lastCleanAt)),
     };
   });
 }
@@ -172,7 +196,8 @@ export function evaluateJobs(records: JobRecord[], now: Date): JobResult[] {
  * with sparse TDEE data does not flap. The single stale-tdee-only case is
  * surfaced in the message for the operator but does not raise the alert.
  *
- * Any overdue job alerts on its own, and the message names it.
+ * Any job that is overdue, or that keeps failing for some users, alerts on its
+ * own, and the message names it.
  */
 export interface AlertDecision {
   alert: boolean;
@@ -196,6 +221,11 @@ export function decideAlert(results: FreshnessResult[], jobs: JobResult[] = []):
         : `${j.job} has not succeeded since ${j.lastSuccessAt}`,
     );
   }
+  for (const j of jobs.filter((j) => j.partial)) {
+    problems.push(
+      `${j.job} keeps failing for some users since ${j.lastCleanAt ?? 'it is watched'} (see its logs)`,
+    );
+  }
   const alert = problems.length > 0;
 
   const parts = [
@@ -204,7 +234,7 @@ export function decideAlert(results: FreshnessResult[], jobs: JobResult[] = []):
       return `${r.table}=${r.ageDays}d/${r.thresholdDays}d${r.stale ? ' STALE' : ''}`;
     }),
     ...jobs.map(
-      (j) => `${j.job}=${j.ageHours ?? '?'}h/${j.maxAgeHours}h${j.overdue ? ' OVERDUE' : ''}`,
+      (j) => `${j.job}=${j.ageHours ?? '?'}h/${j.maxAgeHours}h${j.overdue ? ' OVERDUE' : j.partial ? ' PARTIAL' : ''}`,
     ),
   ];
 

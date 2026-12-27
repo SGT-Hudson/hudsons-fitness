@@ -29,7 +29,6 @@ The other two jobs leave no trace on a healthy run with nothing to do.
 5. **First day:** the migration inserts the rows with `watched_since = now()`
    and no success. The count starts there, and since no limit is shorter than
    the job's period, a job always gets a run before it can be reported.
-
-## Not covered
-
-A run where only some users fail counts as a success.
+6. **Failing for some users only** is reported too, by a second date in the same
+   row: the last run in which nobody failed. Same limits, so one bad night is
+   tolerated. The alert carries no user id; the function's logs do.
