@@ -59,6 +59,7 @@
 // Version pinned once in supabase/functions/deno.json (D-F3 / R-17).
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
+import { recordSuccess } from '../_shared/cron-success.ts';
 
 const BUCKET = 'recipe-photos';
 // Storage `list()` and Postgres `.in()` both tolerate far more than this, but
@@ -177,6 +178,7 @@ Deno.serve(async (req) => {
       });
     }
 
+    await recordSuccess(supabase, 'recipe-photo-reap');
     console.log(`recipe-photo-reap OK checked=${payload.checked} reaped=${payload.reaped_count}`);
     return new Response(JSON.stringify(payload), {
       status: 200,

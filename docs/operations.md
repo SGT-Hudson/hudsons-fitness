@@ -157,6 +157,7 @@ supabase/
 └── functions/
     ├── _shared/macros.ts
     ├── _shared/healthchecks.ts             # Healthchecks.io ping (cron-healthcheck)
+    ├── _shared/cron-success.ts             # last-success record of the cron jobs
     ├── daily-nutrition-snapshot/index.ts   # 0 1 * * *  UTC (≈02:00 CET)
     ├── weekly-rollover/index.ts            # 0 2 * * 1  UTC (≈03:00 CET Mon)
     ├── recalculate-tdee/index.ts           # 0 3 * * *  UTC (≈04:00 CET)
@@ -177,8 +178,9 @@ The six functions:
   variant of the public `apply_template_to_week`, which uses `auth.uid()` and
   so cannot run from cron).
 - **`recalculate-tdee`** — recomputes the adaptive TDEE estimate per profile.
-- **`cron-healthcheck`** — detects a silent under-run of the data crons and
-  surfaces it (R-18 / D-F5; details under [Cron](#cron)).
+- **`cron-healthcheck`** — detects a silent under-run of the data crons, or a
+  single job that stopped succeeding, and surfaces it (R-18 / D-F5; details
+  under [Cron](#cron)).
 - **`delete-account`** — user-invoked GDPR account erasure.
 - **`recipe-photo-reap`** — weekly tripwire on the `recipe-photos` bucket:
   reaps prefixes whose `recipes` row is gone, which should never happen
@@ -490,6 +492,43 @@ snapshot is also the free-tier keep-alive, so a silent death is double-impact.
   adaptive filter's warm-up before a confident estimate is emitted, so it
   trails for data reasons, not cron death) — a stale `tdee_estimates`
   alone never alerts; it only contributes when `daily_history` is also stale.
+- **Each job's last success.** The table freshness above says nothing about a
+  single job that breaks while the snapshot goes on. So `recalculate-tdee`,
+  `weekly-rollover` and `recipe-photo-reap` each write their own row in
+  `cron_last_success` when their work is done
+  (`supabase/functions/_shared/cron-success.ts`), and the healthcheck alerts,
+  naming the job, when one goes too long without a success
+  (`JOB_MAX_AGE_HOURS` in `src/core/liveness.ts`):
+
+  | Job | Limit | Reported |
+  |---|---|---|
+  | `recalculate-tdee` | 36 h | after two missed runs (the next run catches up after one) |
+  | `weekly-rollover` | 7 days | the same Monday it misses its run |
+  | `recipe-photo-reap` | 7 days | the same Sunday it misses its run |
+
+  - *Success* means the work was done, not that the function started. The two
+    per-user jobs do not count a run in which every user that had work failed;
+    users with nothing to do (no phase, no template, week already planned) do
+    not make up for it.
+  - *A clean run* is a success in which no user failed (`last_clean_at`). The
+    same limits apply to it, so a job that works but keeps failing for someone
+    is reported too: after two nights for `recalculate-tdee`, the same morning
+    for `weekly-rollover`. The alert says "keeps failing for some users"; who
+    and why is in the function's logs (`… failed for user <id>: …`).
+  - A job with no success yet is counted from its row's `watched_since` (when
+    the migration was applied). No limit is shorter than the job's period, so a
+    job always gets a scheduled run before it can be reported.
+  - **After fixing a job, run it by hand**
+    (`select private.invoke_edge_function('<fn>');`): that records the success
+    and the next healthcheck is healthy again. Otherwise a weekly job stays in
+    alert until its next run.
+  - A new scheduled job needs its entry in `JOB_MAX_AGE_HOURS`, its
+    `recordSuccess` call and a row inserted by its migration; Vitest and pgTAP
+    fail without the first or the last.
+
+  ```sql
+  select job, last_success_at, last_clean_at, watched_since from public.cron_last_success;
+  ```
 - **How it alerts (dependency-light, no new secret).** On alert the function
   (1) `console.error`s a single structured `CRON_LIVENESS_ALERT {…}` line (the
   matchable signal for any future log-drain alerting, no dependency added now)
@@ -516,6 +555,10 @@ snapshot is also the free-tier keep-alive, so a silent death is double-impact.
   upvraruehzurbetzrxov --import-map supabase/functions/deno.json`), THEN apply the migration — otherwise the first
   scheduled run 404s and self-reports as an alert. Rollback:
   `select cron.unschedule('cron-healthcheck');`.
+- **The last-success record is live since 2026-12-27.** Order for any redeploy
+  from zero: `20261227120000_cron_last_success.sql`, then `recalculate-tdee`,
+  `weekly-rollover` and `recipe-photo-reap`, then `cron-healthcheck`, which
+  alerts if the table does not exist.
 
 **Recipe-photo debris reap (R-36b).** A fifth job, `recipe-photo-reap`, watches
 the `recipe-photos` Storage bucket (see
@@ -706,6 +749,7 @@ complete history rather than the lone Sprint-9 file.
 20260720120000_r36b_recipe_photos_bucket.sql        # applied live 2026-07-21 (R-36b): recipe-photos Storage bucket (public, 2 MB, image/webp-only) + bucket-scoped SELECT and real-creator INSERT/UPDATE/DELETE RLS on storage.objects — the app's first Storage bucket
 20260720120100_r36b_recipe_photo_reap_cron.sql      # applied live 2026-07-21 (R-36b), AFTER deploying the edge function: weekly recipe-photo-reap cron schedule — an early firing would be a silent no-op, not a visible failure (see Cron)
 20261009074839_ops_usage.sql                         # applied live 2026-10-09 (hudsn-ops panel, no R-item): ops schema + NOLOGIN hudsn_ops role + SECURITY DEFINER ops.usage(); the role's LOGIN and password were set by hand in production (nothing secret in the repo)
+20261227120000_cron_last_success.sql                 # applied live 2026-12-27, before deploying the cron functions that use it: cron_last_success table (see Cron)
 ```
 
 `supabase/migrations/` in the repo is the canonical source for the full,

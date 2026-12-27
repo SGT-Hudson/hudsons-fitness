@@ -15,6 +15,11 @@
 // applying the shared pure freshness predicate. If `daily_nutrition_history`
 // is stale-or-empty it ALERTS.
 //
+// The other jobs can also stop one by one while the snapshot goes on. Each of
+// them records its last success in `cron_last_success`; if one goes longer
+// without a success than its schedule allows (`JOB_MAX_AGE_HOURS`), or without a
+// run in which no user failed, the alert names it.
+//
 // Alert channel (dependency-light, no new webhook — per D-F5 / R-18; the only
 // secret is the optional HC_PING_URL below):
 //  1. `console.error` a single structured `CRON_LIVENESS_ALERT …` line — this
@@ -41,8 +46,10 @@ import { pingHealthcheck } from '../_shared/healthchecks.ts';
 import { isServerCall, secretKey, unauthorized } from '../_shared/keys.ts';
 import {
   evaluateFreshness,
+  evaluateJobs,
   decideAlert,
   type FreshnessInput,
+  type JobRecord,
 } from '../../../src/core/liveness.ts';
 
 Deno.serve(async (req) => {
@@ -81,23 +88,38 @@ Deno.serve(async (req) => {
     return row ? (row[column] ?? null) : null;
   }
 
+  async function jobRecords(): Promise<JobRecord[]> {
+    const { data, error } = await supabase
+      .from('cron_last_success')
+      .select('job, last_success_at, last_clean_at, watched_since');
+    if (error) throw new Error(`cron_last_success: ${error.message}`);
+    return (data ?? []).map((row) => ({
+      job: row.job,
+      lastSuccessAt: row.last_success_at,
+      lastCleanAt: row.last_clean_at,
+      watchedSince: row.watched_since,
+    }));
+  }
+
   try {
-    const [dailyLatest, tdeeLatest] = await Promise.all([
+    const [dailyLatest, tdeeLatest, records] = await Promise.all([
       latest('daily_nutrition_history', 'logged_on'),
       latest('tdee_estimates', 'computed_on'),
+      jobRecords(),
     ]);
 
     const inputs: FreshnessInput[] = [
       { table: 'daily_history', latestISO: dailyLatest, todayISO },
       { table: 'tdee_estimates', latestISO: tdeeLatest, todayISO },
     ];
-    const decision = decideAlert(inputs.map(evaluateFreshness));
+    const decision = decideAlert(inputs.map(evaluateFreshness), evaluateJobs(records, new Date()));
 
     const payload = {
       today: todayISO,
       alert: decision.alert,
       message: decision.message,
       results: decision.results,
+      jobs: decision.jobs,
     };
 
     if (decision.alert) {

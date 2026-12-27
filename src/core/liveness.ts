@@ -104,7 +104,89 @@ export function evaluateFreshness(input: FreshnessInput): FreshnessResult {
 }
 
 /**
- * Roll up per-table results into an alert decision.
+ * Jobs that record their own last success (`cron_last_success`), by edge
+ * function name, and how many hours each may go without one.
+ *
+ * A limit is never shorter than the job's period, so a job counted from
+ * `watchedSince` always gets a scheduled run before it can be overdue. The
+ * check runs at 06:00 UTC, after all of them:
+ *  - Daily, 36 h: one missed run (27 h) is tolerated because the next one
+ *    catches up, two (51 h) are not. Same rule as `daily_history`.
+ *  - Weekly, 7 days: the next chance is a week away, so one missed run is
+ *    reported the same morning. A healthy job is at most 6 days and 4 h old
+ *    when checked.
+ *
+ * `daily-nutrition-snapshot` is not listed: `daily_history` covers it.
+ */
+export const JOB_MAX_AGE_HOURS = {
+  'recalculate-tdee': 36,
+  'weekly-rollover': 7 * 24,
+  'recipe-photo-reap': 7 * 24,
+} as const;
+
+export type WatchedJob = keyof typeof JOB_MAX_AGE_HOURS;
+
+export interface JobRecord {
+  job: string;
+  /** Timestamp of the last recorded success, or null if there is none yet. */
+  lastSuccessAt: string | null;
+  /** Timestamp of the last success in which no user failed, or null if none yet. */
+  lastCleanAt: string | null;
+  /** Timestamp the job has been watched since. */
+  watchedSince: string;
+}
+
+export interface JobResult {
+  job: WatchedJob;
+  lastSuccessAt: string | null;
+  lastCleanAt: string | null;
+  /** Hours since the last success (or since `watchedSince`); null with no record. */
+  ageHours: number | null;
+  maxAgeHours: number;
+  overdue: boolean;
+  /** It runs, but no run without a failing user in `maxAgeHours`. */
+  partial: boolean;
+}
+
+/**
+ * One result per watched job; a job with no record is overdue. The same limit
+ * applies to the last clean run: one bad night is tolerated for the daily job
+ * and none for the weekly ones. An overdue job is never `partial` as well.
+ */
+export function evaluateJobs(records: JobRecord[], now: Date): JobResult[] {
+  return (Object.keys(JOB_MAX_AGE_HOURS) as WatchedJob[]).map((job) => {
+    const maxAgeHours = JOB_MAX_AGE_HOURS[job];
+    const record = records.find((r) => r.job === job);
+    if (!record) {
+      return {
+        job,
+        lastSuccessAt: null,
+        lastCleanAt: null,
+        ageHours: null,
+        maxAgeHours,
+        overdue: true,
+        partial: false,
+      };
+    }
+    const hoursSince = (at: string | null) =>
+      (now.getTime() - Date.parse(at ?? record.watchedSince)) / 3_600_000;
+    const tooOld = (hours: number) => !(hours <= maxAgeHours); // also for an unreadable date (NaN)
+    const age = hoursSince(record.lastSuccessAt);
+    const overdue = tooOld(age);
+    return {
+      job,
+      lastSuccessAt: record.lastSuccessAt,
+      lastCleanAt: record.lastCleanAt,
+      ageHours: Math.round(age),
+      maxAgeHours,
+      overdue,
+      partial: !overdue && tooOld(hoursSince(record.lastCleanAt)),
+    };
+  });
+}
+
+/**
+ * Roll up per-table and per-job results into an alert decision.
  *
  * `daily_history` is the PRIMARY liveness signal (the snapshot job is the one
  * that also keeps the free-tier project alive); a stale-or-empty
@@ -113,28 +195,52 @@ export function evaluateFreshness(input: FreshnessInput): FreshnessResult {
  * to the alert only when `daily_history` is ALSO stale, so a healthy snapshot
  * with sparse TDEE data does not flap. The single stale-tdee-only case is
  * surfaced in the message for the operator but does not raise the alert.
+ *
+ * Any job that is overdue, or that keeps failing for some users, alerts on its
+ * own, and the message names it.
  */
 export interface AlertDecision {
   alert: boolean;
   results: FreshnessResult[];
+  jobs: JobResult[];
   message: string;
 }
 
-export function decideAlert(results: FreshnessResult[]): AlertDecision {
+export function decideAlert(results: FreshnessResult[], jobs: JobResult[] = []): AlertDecision {
   const daily = results.find((r) => r.table === 'daily_history');
   const tdee = results.find((r) => r.table === 'tdee_estimates');
 
-  const dailyStale = daily?.stale === true;
-  const alert = dailyStale;
+  const problems: string[] = [];
+  if (daily?.stale === true) {
+    problems.push('daily_nutrition_history is stale — the daily cron is not running');
+  }
+  for (const j of jobs.filter((j) => j.overdue)) {
+    problems.push(
+      j.lastSuccessAt === null
+        ? `${j.job} has never succeeded`
+        : `${j.job} has not succeeded since ${j.lastSuccessAt}`,
+    );
+  }
+  for (const j of jobs.filter((j) => j.partial)) {
+    problems.push(
+      `${j.job} keeps failing for some users since ${j.lastCleanAt ?? 'it is watched'} (see its logs)`,
+    );
+  }
+  const alert = problems.length > 0;
 
-  const parts = results.map((r) => {
-    if (r.reason === 'empty') return `${r.table}=EMPTY`;
-    return `${r.table}=${r.ageDays}d/${r.thresholdDays}d${r.stale ? ' STALE' : ''}`;
-  });
+  const parts = [
+    ...results.map((r) => {
+      if (r.reason === 'empty') return `${r.table}=EMPTY`;
+      return `${r.table}=${r.ageDays}d/${r.thresholdDays}d${r.stale ? ' STALE' : ''}`;
+    }),
+    ...jobs.map(
+      (j) => `${j.job}=${j.ageHours ?? '?'}h/${j.maxAgeHours}h${j.overdue ? ' OVERDUE' : j.partial ? ' PARTIAL' : ''}`,
+    ),
+  ];
 
   let headline: string;
   if (alert) {
-    headline = 'CRON LIVENESS ALERT: daily_nutrition_history is stale — the daily cron is not running';
+    headline = `CRON LIVENESS ALERT: ${problems.join('; ')}`;
   } else if (tdee?.stale === true) {
     headline =
       'cron liveness OK (daily snapshot fresh); note: tdee_estimates is stale (often legitimate — sparse intake data, not necessarily a dead cron)';
@@ -142,5 +248,5 @@ export function decideAlert(results: FreshnessResult[]): AlertDecision {
     headline = 'cron liveness OK';
   }
 
-  return { alert, results, message: `${headline} [${parts.join(', ')}]` };
+  return { alert, results, jobs, message: `${headline} [${parts.join(', ')}]` };
 }
