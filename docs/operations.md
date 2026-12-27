@@ -555,11 +555,10 @@ snapshot is also the free-tier keep-alive, so a silent death is double-impact.
   upvraruehzurbetzrxov --import-map supabase/functions/deno.json`), THEN apply the migration — otherwise the first
   scheduled run 404s and self-reports as an alert. Rollback:
   `select cron.unschedule('cron-healthcheck');`.
-- **Deploying the last-success record (ordered).** (1) Apply
-  `20261227120000_cron_last_success.sql`; (2) deploy `recalculate-tdee`,
-  `weekly-rollover` and `recipe-photo-reap`; (3) deploy `cron-healthcheck`,
-  which alerts if the table does not exist. Do the three on the same day: from
-  (1) on, a job that does not record its success is on its way to being late.
+- **The last-success record is live since 2026-12-27.** Order for any redeploy
+  from zero: `20261227120000_cron_last_success.sql`, then `recalculate-tdee`,
+  `weekly-rollover` and `recipe-photo-reap`, then `cron-healthcheck`, which
+  alerts if the table does not exist.
 
 **Recipe-photo debris reap (R-36b).** A fifth job, `recipe-photo-reap`, watches
 the `recipe-photos` Storage bucket (see
@@ -750,7 +749,7 @@ complete history rather than the lone Sprint-9 file.
 20260720120000_r36b_recipe_photos_bucket.sql        # applied live 2026-07-21 (R-36b): recipe-photos Storage bucket (public, 2 MB, image/webp-only) + bucket-scoped SELECT and real-creator INSERT/UPDATE/DELETE RLS on storage.objects — the app's first Storage bucket
 20260720120100_r36b_recipe_photo_reap_cron.sql      # applied live 2026-07-21 (R-36b), AFTER deploying the edge function: weekly recipe-photo-reap cron schedule — an early firing would be a silent no-op, not a visible failure (see Cron)
 20261009074839_ops_usage.sql                         # applied live 2026-10-09 (hudsn-ops panel, no R-item): ops schema + NOLOGIN hudsn_ops role + SECURITY DEFINER ops.usage(); the role's LOGIN and password were set by hand in production (nothing secret in the repo)
-20261227120000_cron_last_success.sql                 # NOT applied yet: cron_last_success table; apply BEFORE deploying the cron functions that use it (see Cron)
+20261227120000_cron_last_success.sql                 # applied live 2026-12-27, before deploying the cron functions that use it: cron_last_success table (see Cron)
 ```
 
 `supabase/migrations/` in the repo is the canonical source for the full,
